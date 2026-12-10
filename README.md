@@ -60,6 +60,7 @@ The C++ test suite ([tests/test_boltkv.cpp](tests/test_boltkv.cpp)) verifies:
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
+./build/boltkv_bench
 ```
 
 ---
@@ -75,27 +76,35 @@ cmake --build build
 
 CMake automatically enables `--threads 0` for parallel `nvcc` compilation, targets `CMAKE_CUDA_ARCHITECTURES=native`, and uses `sccache` or `ccache` if installed. See [docs/building.md](docs/building.md) for custom SM architectures.
 
-### 2. Python Usage (`nanobind`)
+### 2. Python Usage (`BoltKVConnector` + `nanobind` Zero-Copy Tensors)
 
 ```python
-import boltkv
+import torch
+from boltkv import BoltKVConnector
 
-cfg = boltkv.StorageConfig()
-cfg.backend = boltkv.StorageBackend.LocalFile
-cfg.ssd_path = "./boltkv_cache"
-cfg.block_bytes = 65536  # 64 KiB (4 KiB aligned)
-cfg.max_bytes = 64 * 1024**3  # 64 GiB SSD budget
+connector = BoltKVConnector(
+    num_layers=32,
+    block_bytes=65536,       # 64 KiB (4 KiB aligned)
+    ssd_path="./boltkv_cache",
+    max_bytes=64 * 1024**3,  # 64 GiB SSD budget
+    lookahead=1,
+)
 
-engine = boltkv.BoltKVEngine(cfg, num_layers=32, lookahead=1)
+# Offload a PyTorch KV tensor block to local SSD
+kv_block = torch.randn(2, 16, 1024, dtype=torch.float16)  # 64 KiB
+connector.offload_tensor(seq_id=1, layer_id=1, block_id=0, tensor=kv_block)
 
-# Store a KV block for (seq_id=1, layer_id=1, block_id=0)
-engine.put_block(1, 1, 0, b"\x5a" * cfg.block_bytes)
+# Optionally prioritize heavy-hitter attention blocks
+connector.set_heavy_hitters(seq_id=1, block_ids=[0])
 
 # While layer 0 computes, boltkv prefetches layer 1 asynchronously
-engine.on_layer_compute(1, layer_id=0, block_ids=[0])
+connector.begin_layer(seq_id=1, layer_id=0, active_block_ids=[0])
 
-# Retrieve the prefetched block before layer 1 attention
-data = engine.take_prefetched(1, 1, 0)
+# Retrieve the prefetched tensor directly into GPU memory
+restored = connector.load_prefetched_tensor(
+    seq_id=1, layer_id=1, block_id=0,
+    shape=(2, 16, 1024), dtype=torch.float16, device="cuda",
+)
 ```
 
 ---
@@ -104,13 +113,15 @@ data = engine.take_prefetched(1, 1, 0)
 
 ```text
 boltkv/
+├── .github/workflows/  # Automated CI build & test workflow
 ├── assets/             # Project logo & media
+├── benchmarks/         # SSD throughput & predictive overlap benchmark
 ├── docs/               # Architecture, API, and build documentation
 ├── include/boltkv/     # Public C++20 / CUDA headers
 ├── src/
 │   ├── cpp/            # Local SSD storage, predictive prefetcher, nanobind bindings
 │   └── cuda/           # Warp-level GPU-to-NVMe I/O kernels
-├── python/boltkv/      # Python package wrapper
+├── python/boltkv/      # Python package & BoltKVConnector for PyTorch/LLMs
 ├── tests/              # C++20 unit tests
 ├── CMakeLists.txt      # Fast C++20 + CUDA build configuration
 └── pyproject.toml      # scikit-build-core + nanobind package config

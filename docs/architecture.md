@@ -15,9 +15,9 @@
 During autoregressive decode or prefill:
 1. **Layer $L$ Compute**: The GPU executes attention and FFN for layer $L$ using KV blocks already in HBM.
 2. **Prediction (`src/cpp/prefetcher.cpp`)**: In parallel, the prefetcher predicts which KV blocks will be needed for layer $L+1$ (or upcoming decode steps) based on:
-   - Sequential layer-by-layer progression
-   - Attention-score / heavy-hitter block history
-   - Prefix/prompt cache hits
+   - Sequential layer-by-layer progression (`layer_id + lookahead`)
+   - Attention-score / heavy-hitter block prioritization (`set_heavy_hitters`)
+   - Active sequence block tracking
 3. **Async Issue**: The prefetcher enqueues `KvBlockDesc` reads on a dedicated **I/O CUDA stream** (`stream_io`).
 4. **Compute–I/O Overlap**: While layer $L$ finishes, the SSD transfers layer $L+1$ blocks into HBM staging slots. A lightweight CUDA event synchronizes `stream_io` with `stream_compute` right before layer $L+1$ attention reads them.
 

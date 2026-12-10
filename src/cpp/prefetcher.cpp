@@ -135,6 +135,17 @@ struct PredictivePrefetcher::Impl {
         }
     }
 
+    void set_heavy_hitters(uint64_t seq_id, const std::vector<uint32_t>& block_ids) {
+        std::lock_guard lock(mu_);
+        heavy_hitters_[seq_id] = block_ids;
+    }
+
+    std::vector<uint32_t> get_heavy_hitters(uint64_t seq_id) {
+        std::lock_guard lock(mu_);
+        auto it = heavy_hitters_.find(seq_id);
+        return it != heavy_hitters_.end() ? it->second : std::vector<uint32_t>{};
+    }
+
     IStorageBackend& storage_;
     uint32_t num_layers_;
     uint32_t lookahead_;
@@ -144,6 +155,7 @@ struct PredictivePrefetcher::Impl {
     std::condition_variable cv_done_;
     std::deque<PrefetchTask> queue_;
     std::unordered_map<KvBlockKey, TaskState, KvBlockKeyHash> states_;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> heavy_hitters_;
     size_t active_count_ = 0;
     bool stopping_       = false;
 
@@ -161,18 +173,31 @@ PredictivePrefetcher::PredictivePrefetcher(IStorageBackend& storage,
 
 PredictivePrefetcher::~PredictivePrefetcher() = default;
 
+void PredictivePrefetcher::set_heavy_hitters(uint64_t seq_id,
+                                             const std::vector<uint32_t>& block_ids) {
+    impl_->set_heavy_hitters(seq_id, block_ids);
+}
+
 void PredictivePrefetcher::on_layer_compute(uint64_t seq_id,
                                             uint32_t layer_id,
                                             const std::vector<uint32_t>& active_block_ids,
                                             uint32_t block_bytes,
                                             const BufferProvider& dst_fn) {
     const uint32_t target_layer = layer_id + impl_->lookahead_;
-    if (target_layer >= impl_->num_layers_ || active_block_ids.empty()) {
+    if (target_layer >= impl_->num_layers_) {
+        return;
+    }
+
+    const auto heavy = impl_->get_heavy_hitters(seq_id);
+    if (active_block_ids.empty() && heavy.empty()) {
         return;
     }
 
     std::vector<KvBlockKey> predicted;
-    predicted.reserve(active_block_ids.size());
+    predicted.reserve(heavy.size() + active_block_ids.size());
+    for (uint32_t bid : heavy) {
+        predicted.push_back(KvBlockKey{seq_id, target_layer, bid});
+    }
     for (uint32_t bid : active_block_ids) {
         predicted.push_back(KvBlockKey{seq_id, target_layer, bid});
     }

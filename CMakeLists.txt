@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(BOLTKV_ENABLE_CUDA "Build CUDA NVMe I/O kernels" ON)
 option(BOLTKV_BUILD_PYTHON "Build nanobind Python extension" OFF)
 option(BOLTKV_BUILD_TESTS "Build C++ unit tests" ON)
+option(BOLTKV_BUILD_BENCHMARKS "Build SSD benchmark harness" ON)
 
 # Use ccache or sccache automatically if available
 find_program(CCACHE_PROGRAM NAMES sccache ccache)
@@ -54,4 +55,9 @@ if(BOLTKV_BUILD_TESTS)
     add_executable(boltkv_tests tests/test_boltkv.cpp)
     target_link_libraries(boltkv_tests PRIVATE boltkv_host)
     add_test(NAME boltkv_tests COMMAND boltkv_tests)
+endif()
+
+if(BOLTKV_BUILD_BENCHMARKS)
+    add_executable(boltkv_bench benchmarks/bench_ssd_kv.cpp)
+    target_link_libraries(boltkv_bench PRIVATE boltkv_host)
 endif()

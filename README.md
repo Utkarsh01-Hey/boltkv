@@ -67,7 +67,15 @@ ctest --test-dir build --output-on-failure
 
 ## Quick Start
 
-### 1. Build C++20 + CUDA
+### 1. Clone & Install (Python + Native Extension)
+
+```sh
+git clone https://github.com/Utkarsh01-Hey/boltkv.git
+cd boltkv
+pip install -e .
+```
+
+### 2. Build C++20 + CUDA Standalone
 
 ```sh
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -76,7 +84,7 @@ cmake --build build
 
 CMake automatically enables `--threads 0` for parallel `nvcc` compilation, targets `CMAKE_CUDA_ARCHITECTURES=native`, and uses `sccache` or `ccache` if installed. See [docs/building.md](docs/building.md) for custom SM architectures.
 
-### 2. Python Usage (`BoltKVConnector` + `nanobind` Zero-Copy Tensors)
+### 3. Python Usage (`BoltKVConnector` + `nanobind` Zero-Copy Tensors)
 
 ```python
 import torch

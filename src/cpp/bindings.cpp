@@ -1,4 +1,5 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -15,6 +16,8 @@ namespace nb = nanobind;
 
 namespace {
 
+using HostArray = nb::ndarray<uint8_t, nb::c_contig, nb::device::cpu>;
+
 class BoltKVEngine {
 public:
     BoltKVEngine(const boltkv::StorageConfig& cfg, uint32_t num_layers, uint32_t lookahead)
@@ -29,12 +32,30 @@ public:
         return storage_->write_block({seq_id, layer_id, block_id}, data.c_str(), block_bytes_);
     }
 
+    bool put_tensor(uint64_t seq_id, uint32_t layer_id, uint32_t block_id, HostArray arr) {
+        if (arr.nbytes() != block_bytes_) {
+            return false;
+        }
+        return storage_->write_block({seq_id, layer_id, block_id}, arr.data(), block_bytes_);
+    }
+
     nb::bytes get_block(uint64_t seq_id, uint32_t layer_id, uint32_t block_id) {
         std::vector<char> buf(block_bytes_);
         if (!storage_->read_block({seq_id, layer_id, block_id}, buf.data(), block_bytes_)) {
             return nb::bytes("", 0);
         }
         return nb::bytes(buf.data(), buf.size());
+    }
+
+    bool get_tensor_into(uint64_t seq_id, uint32_t layer_id, uint32_t block_id, HostArray dst) {
+        if (dst.nbytes() < block_bytes_) {
+            return false;
+        }
+        return storage_->read_block({seq_id, layer_id, block_id}, dst.data(), block_bytes_);
+    }
+
+    void set_heavy_hitters(uint64_t seq_id, const std::vector<uint32_t>& block_ids) {
+        prefetcher_.set_heavy_hitters(seq_id, block_ids);
     }
 
     void on_layer_compute(uint64_t seq_id, uint32_t layer_id, const std::vector<uint32_t>& block_ids) {
@@ -64,6 +85,24 @@ public:
         nb::bytes out(it->second.data(), it->second.size());
         staging_.erase(it);
         return out;
+    }
+
+    bool take_prefetched_into(uint64_t seq_id, uint32_t layer_id, uint32_t block_id, HostArray dst) {
+        if (dst.nbytes() < block_bytes_) {
+            return false;
+        }
+        const boltkv::KvBlockKey key{seq_id, layer_id, block_id};
+        if (!prefetcher_.wait_block(key)) {
+            return false;
+        }
+        std::lock_guard lock(staging_mu_);
+        auto it = staging_.find(key);
+        if (it == staging_.end() || it->second.size() > dst.nbytes()) {
+            return false;
+        }
+        std::memcpy(dst.data(), it->second.data(), it->second.size());
+        staging_.erase(it);
+        return true;
     }
 
     void flush() { prefetcher_.flush(); }
@@ -105,9 +144,13 @@ NB_MODULE(_boltkv, m) {
              nb::arg("num_layers"),
              nb::arg("lookahead") = 1)
         .def("put_block", &BoltKVEngine::put_block)
+        .def("put_tensor", &BoltKVEngine::put_tensor)
         .def("get_block", &BoltKVEngine::get_block)
+        .def("get_tensor_into", &BoltKVEngine::get_tensor_into)
+        .def("set_heavy_hitters", &BoltKVEngine::set_heavy_hitters)
         .def("on_layer_compute", &BoltKVEngine::on_layer_compute)
         .def("take_prefetched", &BoltKVEngine::take_prefetched)
+        .def("take_prefetched_into", &BoltKVEngine::take_prefetched_into)
         .def("flush", &BoltKVEngine::flush)
         .def("used_bytes", &BoltKVEngine::used_bytes)
         .def("stats", &BoltKVEngine::stats);
